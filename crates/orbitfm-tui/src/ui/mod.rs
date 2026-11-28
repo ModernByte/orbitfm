@@ -1,7 +1,8 @@
 //! Отрисовка кадра: каркас, экраны, оверлеи.
 //!
-//! Отрисовщики используют только токены `Theme` (`docs/ui/tui-design-system.md`)
-//! и не знают о процессах. Экраны: Now Playing, Search, Favorites, History, Help.
+//! Современная компоновка: шапка, hero Now Playing, визуализатор как главная
+//! сцена, контекстная боковая панель, подвал клавиш и строка статуса.
+//! Отрисовщики используют только токены `Theme`.
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -19,6 +20,9 @@ use crate::visualizer;
 pub const MIN_WIDTH: u16 = 60;
 pub const MIN_HEIGHT: u16 = 18;
 
+/// Ширина контекстной боковой панели на широком экране.
+const SIDE_WIDTH: u16 = 38;
+
 /// Нарисовать полный кадр.
 pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     let area = frame.area();
@@ -27,15 +31,19 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         return;
     }
 
-    let [header, body, status] = Layout::vertical([
+    let [header, now, main, footer, status] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Min(1),
+        Constraint::Length(2),
+        Constraint::Min(8),
+        Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(area);
 
     draw_header(frame, header, app, theme);
-    draw_body(frame, body, app, theme);
+    draw_now_playing(frame, now, app, theme);
+    draw_main(frame, main, app, theme);
+    draw_footer(frame, footer, app, theme);
     draw_status(frame, status, app, theme);
 
     if app.overlay != Overlay::None {
@@ -50,15 +58,14 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     } else {
         (theme.glyphs.idle(), " idle", theme.muted)
     };
-
-    let version = match &app.core {
+    let core = match &app.core {
         CoreLink::Live { version } => version.clone(),
         CoreLink::Connecting => "connecting".to_owned(),
         CoreLink::Disconnected { .. } => "offline".to_owned(),
     };
 
     let [left_area, right_area] =
-        Layout::horizontal([Constraint::Min(1), Constraint::Length(28)]).areas(area);
+        Layout::horizontal([Constraint::Min(1), Constraint::Length(30)]).areas(area);
 
     let left = Line::from(vec![
         Span::styled(" ORBITFM", theme.accent),
@@ -66,6 +73,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         Span::styled(glyph, style),
         Span::styled(word, style),
     ]);
+
     let mut right_spans = Vec::new();
     if let Some(update) = app
         .status
@@ -77,7 +85,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         right_spans.push(Span::styled(format!("↑{latest} "), theme.warning));
     }
     right_spans.push(Span::styled(
-        format!("tui {} · core {} ", version::short(), version),
+        format!("tui {} · core {} ", version::short(), core),
         theme.muted,
     ));
     let right = Line::from(right_spans).alignment(Alignment::Right);
@@ -86,117 +94,248 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     frame.render_widget(Paragraph::new(right), right_area);
 }
 
-fn draw_body(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    if app.compat_error.is_some() {
+/// Hero-блок Now Playing: две строки без рамки, метаданные справа.
+fn draw_now_playing(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    let station = app
+        .status
+        .as_ref()
+        .and_then(|snapshot| snapshot.current_station());
+    let state = play_state(app.status.as_ref());
+    let right_width = SIDE_WIDTH.min(area.width / 2).max(12);
+    let [left_area, right_area] =
+        Layout::horizontal([Constraint::Min(1), Constraint::Length(right_width)]).areas(area);
+
+    let mut left = Vec::new();
+    match station {
+        Some(station) => {
+            let name = text::clean(&station.name, left_area.width.saturating_sub(4) as usize);
+            left.push(Line::from(vec![
+                Span::styled(theme.glyphs.state(state), theme.status_style(state)),
+                Span::raw(" "),
+                Span::styled(name, theme.accent),
+                Span::raw(" "),
+                Span::styled(theme.glyphs.favorite(station.favorite), theme.favorite),
+            ]));
+            let tags = if station.tags.is_empty() {
+                text::sanitize(&station.country)
+            } else {
+                text::clean(&station.tags, left_area.width.saturating_sub(2) as usize)
+            };
+            left.push(Line::from(Span::styled(tags, theme.muted)));
+        }
+        None => {
+            left.push(Line::from(Span::styled("Nothing playing", theme.muted)));
+            left.push(Line::from(Span::styled(
+                "press / to search · f favorites · h history",
+                theme.muted,
+            )));
+        }
+    }
+
+    let mut right = Vec::new();
+    if let Some(station) = station {
+        right.push(
+            Line::from(Span::styled(meta_line(station), theme.muted)).alignment(Alignment::Right),
+        );
+    } else {
+        right.push(Line::from("").alignment(Alignment::Right));
+    }
+    let mut volume = vec![
+        Span::styled("vol ", theme.muted),
+        Span::styled(volume_bar(app, theme), theme.text),
+    ];
+    if let Some(snapshot) = &app.status
+        && let Some(sleep) = &snapshot.sleep
+    {
+        volume.push(Span::raw("  "));
+        volume.push(Span::styled(
+            format!("◷ {}", format_remaining(sleep.remaining_secs)),
+            theme.warning,
+        ));
+    }
+    right.push(Line::from(volume).alignment(Alignment::Right));
+
+    frame.render_widget(Paragraph::new(left), left_area);
+    frame.render_widget(Paragraph::new(right), right_area);
+}
+
+fn draw_main(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    if let Some(error) = &app.compat_error {
         let message = Paragraph::new(vec![
             Line::from(Span::styled("! core compatibility", theme.error)),
-            Line::from(Span::styled(
-                app.compat_error.clone().unwrap_or_default(),
-                theme.muted,
-            )),
+            Line::from(Span::styled(error.clone(), theme.muted)),
             Line::from(Span::styled(
                 "update orbitfm-tui or the core before managing playback",
                 theme.muted,
             )),
         ])
         .alignment(Alignment::Center)
-        .block(panel(" Compatibility ", true, theme));
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(theme.border),
+        );
         frame.render_widget(message, area);
+        return;
+    }
+
+    if app.screen == Screen::Help {
+        draw_help(frame, area, app, theme);
         return;
     }
 
     match app.layout {
         LayoutPreset::Desk => draw_desk(frame, area, app, theme),
-        LayoutPreset::Focus => draw_focus(frame, area, app, theme),
+        LayoutPreset::Focus => draw_visualizer(frame, area, app, theme),
         LayoutPreset::Library => draw_library(frame, area, app, theme),
-        LayoutPreset::Minimal => draw_minimal(frame, area, app, theme),
+        LayoutPreset::Minimal => draw_side(frame, area, app, theme),
         LayoutPreset::Dashboard => draw_dashboard(frame, area, app, theme),
     }
 }
 
 fn draw_desk(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let [now, rest] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(area);
-    let [left, right] =
-        Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(rest);
-    draw_now_panel(frame, now, app, theme);
-    draw_visualizer(frame, left, app, theme);
-    draw_screen_panel(frame, right, app, theme);
-}
-
-fn draw_focus(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let [viz, now] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    // Визуализатор — герой на всю ширину, список и карточка — снизу.
+    let [viz, _spacer, bottom] = if area.height >= 16 {
+        Layout::vertical([
+            Constraint::Percentage(60),
+            Constraint::Length(1),
+            Constraint::Min(5),
+        ])
+        .areas(area)
+    } else {
+        Layout::vertical([
+            Constraint::Min(4),
+            Constraint::Length(0),
+            Constraint::Min(3),
+        ])
+        .areas(area)
+    };
     draw_visualizer(frame, viz, app, theme);
-    draw_now_line(frame, now, app, theme);
+    let [list, details] =
+        Layout::horizontal([Constraint::Percentage(62), Constraint::Percentage(38)]).areas(bottom);
+    draw_active_list(frame, list, app, theme);
+    draw_details(frame, details, app, theme);
 }
 
-fn draw_minimal(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let [now, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-    draw_now_line(frame, now, app, theme);
-    if app.screen != Screen::NowPlaying {
-        draw_screen_panel(frame, rest, app, theme);
+/// Активный список экрана (на Now Playing — недавние станции).
+fn active_list(app: &App) -> (&[Station], &'static str, Screen) {
+    match app.screen {
+        Screen::Search => (
+            app.search
+                .as_ref()
+                .map_or(&[], |frame| frame.results.as_slice()),
+            "Search",
+            Screen::Search,
+        ),
+        Screen::Favorites => (&app.library.favorites, "Favorites", Screen::Favorites),
+        Screen::History => (&app.library.history, "History", Screen::History),
+        Screen::NowPlaying | Screen::Help => {
+            (&app.library.favorites, "Favorites", Screen::Favorites)
+        }
     }
 }
 
+fn draw_active_list(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    let (stations, title, screen) = active_list(app);
+    draw_list(frame, area, app, theme, title, stations, screen);
+}
+
 fn draw_library(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let [now, rest] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(area);
-    let [left, right] =
-        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(rest);
-    draw_now_panel(frame, now, app, theme);
-    draw_named_list(
+    let [viz, lists] = Layout::vertical([Constraint::Length(6), Constraint::Min(5)]).areas(area);
+    draw_visualizer(frame, viz, app, theme);
+    let [favorites, history] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(lists);
+    draw_list(
         frame,
-        left,
+        favorites,
         app,
         theme,
-        " Favorites (20 max) ",
+        "Favorites",
         &app.library.favorites,
         Screen::Favorites,
     );
-    draw_named_list(
+    draw_list(
         frame,
-        right,
+        history,
         app,
         theme,
-        " History (20 max) ",
+        "History",
         &app.library.history,
         Screen::History,
     );
 }
 
 fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    // `dashboard` требует широкого экрана, иначе — обычный стол.
-    if area.width < 120 {
-        draw_desk(frame, area, app, theme);
-        return;
-    }
     let [top, bottom] =
-        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(area);
-    let [top_left, top_right] =
-        Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(top);
-    let [bottom_left, bottom_right] =
+        Layout::vertical([Constraint::Percentage(58), Constraint::Percentage(42)]).areas(area);
+    let [viz, details] =
+        Layout::horizontal([Constraint::Percentage(62), Constraint::Percentage(38)]).areas(top);
+    draw_visualizer(frame, viz, app, theme);
+    draw_side(frame, details, app, theme);
+    let [favorites, history] =
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(bottom);
-    draw_now_panel(frame, top_left, app, theme);
-    draw_visualizer(frame, top_right, app, theme);
-    draw_named_list(
+    draw_list(
         frame,
-        bottom_left,
+        favorites,
         app,
         theme,
-        " Favorites (20 max) ",
+        "Favorites",
         &app.library.favorites,
         Screen::Favorites,
     );
-    draw_named_list(
+    draw_list(
         frame,
-        bottom_right,
+        history,
         app,
         theme,
-        " History (20 max) ",
+        "History",
         &app.library.history,
         Screen::History,
     );
 }
 
-fn draw_named_list(
+fn draw_visualizer(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    if !app.visualizer_enabled {
+        return;
+    }
+    visualizer::render(frame, area, app.visualizer, &app.viz, theme);
+}
+
+/// Контекстная боковая панель: список или карточка станции.
+fn draw_side(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    match app.screen {
+        Screen::Search => draw_list(
+            frame,
+            area,
+            app,
+            theme,
+            "Search",
+            app.active_list(),
+            Screen::Search,
+        ),
+        Screen::Favorites => draw_list(
+            frame,
+            area,
+            app,
+            theme,
+            "Favorites",
+            &app.library.favorites,
+            Screen::Favorites,
+        ),
+        Screen::History => draw_list(
+            frame,
+            area,
+            app,
+            theme,
+            "History",
+            &app.library.history,
+            Screen::History,
+        ),
+        Screen::NowPlaying | Screen::Help => draw_details(frame, area, app, theme),
+    }
+}
+
+fn draw_list(
     frame: &mut Frame,
     area: Rect,
     app: &App,
@@ -205,7 +344,28 @@ fn draw_named_list(
     stations: &[Station],
     screen: Screen,
 ) {
+    if area.height < 2 || area.width < 8 {
+        return;
+    }
     let focused = app.screen == screen;
+    let [title_area, list_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+
+    let marker = if focused { "▸" } else { " " };
+    let title_style = if focused { theme.accent } else { theme.label };
+    let position = if stations.is_empty() {
+        "0/0".to_owned()
+    } else {
+        format!("{}/{}", app.selection + 1, stations.len())
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!(" {marker} {title} "), title_style),
+            Span::styled(position, theme.muted),
+        ])),
+        title_area,
+    );
+
     let playing_uuid = app
         .status
         .as_ref()
@@ -220,190 +380,73 @@ fn draw_named_list(
                 focused && index == app.selection,
                 playing_uuid,
                 theme,
+                list_area.width as usize,
             )
         })
         .collect();
     if lines.is_empty() {
-        lines.push(Line::from(Span::styled("Nothing here yet", theme.muted)));
+        lines.push(Line::from(Span::styled("  nothing here yet", theme.muted)));
     }
-    frame.render_widget(
-        Paragraph::new(lines).block(panel(title, focused, theme)),
-        area,
-    );
-}
-
-fn draw_screen_panel(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    match app.screen {
-        Screen::Search => draw_list(frame, area, app, theme, " Search ", true),
-        Screen::Favorites => draw_list(frame, area, app, theme, " Favorites (20 max) ", false),
-        Screen::History => draw_list(frame, area, app, theme, " History (20 max) ", false),
-        Screen::Help => draw_help(frame, area, app, theme),
-        Screen::NowPlaying => draw_core_panel(frame, area, app, theme),
-    }
-}
-
-fn draw_visualizer(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    if !app.visualizer_enabled {
-        return;
-    }
-    let block = panel(" Visualizer ", false, theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.height >= 3 && inner.width >= 8 {
-        visualizer::render(frame, inner, app.visualizer, &app.viz, theme);
-    }
-}
-
-fn draw_now_panel(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    frame.render_widget(
-        Paragraph::new(now_playing_lines(app, theme, area.width as usize)).block(panel(
-            " Now Playing ",
-            true,
-            theme,
-        )),
-        area,
-    );
-}
-
-fn draw_now_line(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let line = now_playing_lines(app, theme, area.width as usize)
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-    frame.render_widget(Paragraph::new(line), area);
-}
-
-fn draw_core_panel(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    frame.render_widget(
-        Paragraph::new(core_lines(app, theme)).block(panel(" Core ", false, theme)),
-        area,
-    );
-}
-
-fn now_playing_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
-    let state = play_state(app.status.as_ref());
-    let station = app
-        .status
-        .as_ref()
-        .and_then(|snapshot| snapshot.current_station());
-    let mut lines = Vec::new();
-    match station {
-        Some(station) => {
-            lines.push(Line::from(vec![
-                Span::styled(theme.glyphs.state(state), theme.status_style(state)),
-                Span::raw(" "),
-                Span::styled(text::sanitize(&station.name), theme.text),
-                Span::raw(" "),
-                Span::styled(theme.glyphs.favorite(station.favorite), theme.favorite),
-            ]));
-            lines.push(Line::from(Span::styled(meta_line(station), theme.muted)));
-            if !station.tags.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    text::truncate(&text::sanitize(&station.tags), width),
-                    theme.label,
-                )));
-            }
-        }
-        None => {
-            lines.push(Line::from(Span::styled("Nothing playing", theme.muted)));
-            lines.push(Line::from(Span::styled(
-                "press / to search · f favorites · h history",
-                theme.muted,
-            )));
-        }
-    }
-    lines
-}
-
-fn core_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from(vec![
-        Span::styled("volume ", theme.muted),
-        Span::styled(volume_bar(app, theme), theme.text),
-    ])];
-    if let Some(snapshot) = &app.status {
-        if let Some(sleep) = &snapshot.sleep {
-            lines.push(Line::from(vec![
-                Span::styled("sleep ", theme.muted),
-                Span::styled(format_remaining(sleep.remaining_secs), theme.warning),
-            ]));
-        }
-        lines.push(Line::from(Span::styled(
-            format!(
-                "skip [ {} · ] {}",
-                if snapshot.can.previous { "on" } else { "off" },
-                if snapshot.can.next { "on" } else { "off" }
-            ),
-            theme.muted,
-        )));
-    }
-    if let Some(spectrum) = &app.spectrum {
-        lines.push(Line::from(Span::styled(
-            format!("viz level {:.2}", spectrum.level),
-            theme.label,
-        )));
-    }
-    lines
-}
-
-fn draw_list(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, title: &str, editing: bool) {
-    let [input, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-
-    if editing {
-        let line = Line::from(vec![
-            Span::styled("Search: ", theme.muted),
-            Span::styled(text::sanitize(&app.search_input), theme.text),
-            Span::styled("_", theme.accent),
-        ]);
-        frame.render_widget(Paragraph::new(line), input);
-    } else if app.screen == Screen::Search {
-        let query = app
-            .search
-            .as_ref()
-            .map_or(String::new(), |frame| frame.query.clone());
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                format!("last query: {}", text::sanitize(&query)),
-                theme.muted,
-            ))),
-            input,
-        );
-    }
-
-    let playing_uuid = app
-        .status
-        .as_ref()
-        .and_then(|snapshot| snapshot.current_station())
-        .map(|station| station.uuid.as_str());
-
-    let list_area = if app.screen == Screen::Search {
-        list
-    } else {
-        area
-    };
-    let mut lines: Vec<Line> = app
-        .active_list()
-        .iter()
-        .enumerate()
-        .map(|(index, station)| station_row(station, index == app.selection, playing_uuid, theme))
-        .collect();
-
-    if lines.is_empty() {
-        lines.push(Line::from(Span::styled("Nothing here yet", theme.muted)));
-    }
-    if let Some(frame) = &app.search
-        && let Some(error) = &frame.error
-        && app.screen == Screen::Search
+    if let Some(search) = &app.search
+        && let Some(error) = &search.error
+        && screen == Screen::Search
     {
         lines.push(Line::from(Span::styled(
-            format!("! {}", text::sanitize(error)),
+            format!("  ! {}", text::sanitize(error)),
             theme.error,
         )));
     }
+    frame.render_widget(Paragraph::new(lines), list_area);
+}
 
+/// Карточка текущей станции для экрана Now Playing.
+fn draw_details(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    let [title_area, body_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
     frame.render_widget(
-        Paragraph::new(lines).block(panel(title, true, theme)),
-        list_area,
+        Paragraph::new(Line::from(Span::styled(" ▸ Station", theme.accent))),
+        title_area,
     );
+
+    let Some(station) = app.status.as_ref().and_then(|s| s.current_station()) else {
+        frame.render_widget(
+            Paragraph::new(Span::styled("  nothing playing", theme.muted)),
+            body_area,
+        );
+        return;
+    };
+    let width = area.width.saturating_sub(12) as usize;
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!("  {}", text::clean(&station.name, width)),
+            theme.text,
+        )),
+        detail_line("country", &text::sanitize(&station.country), theme),
+        detail_line("codec", &text::sanitize(&station.codec), theme),
+        detail_line("bitrate", &format!("{}k", station.bitrate), theme),
+        detail_line("source", &text::sanitize(&station.source), theme),
+        Line::from(vec![
+            Span::styled("  favorite   ", theme.muted),
+            Span::styled(if station.favorite { "yes" } else { "no" }, theme.favorite),
+        ]),
+    ];
+    if !station.tags.is_empty() {
+        lines.push(detail_line("tags", &text::sanitize(&station.tags), theme));
+    }
+    if let Some(sleep) = app.status.as_ref().and_then(|s| s.sleep.as_ref()) {
+        lines.push(Line::from(vec![
+            Span::styled("  sleep      ", theme.muted),
+            Span::styled(format_remaining(sleep.remaining_secs), theme.warning),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines), body_area);
+}
+
+fn detail_line(label: &str, value: &str, theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("  {label:<11}"), theme.muted),
+        Span::styled(value.to_owned(), theme.text),
+    ])
 }
 
 fn draw_help(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
@@ -413,9 +456,10 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         CoreLink::Disconnected { message } => format!("offline ({})", text::sanitize(message)),
     };
     let lines = vec![
-        help_line("j/k", "move selection", theme),
+        Line::from(Span::styled(" ▸ Help", theme.accent)),
+        help_line("j / k", "move selection", theme),
         help_line("enter", "play selected", theme),
-        help_line("p / space", "play/pause", theme),
+        help_line("p / space", "play / pause", theme),
         help_line("s", "stop", theme),
         help_line("[ / ]", "previous / next", theme),
         help_line("+ / -", "volume", theme),
@@ -423,21 +467,41 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         help_line("f / h", "favorites / history", theme),
         help_line("a", "toggle favorite", theme),
         help_line("t / T", "sleep timer / clear", theme),
+        help_line("v / V", "next visualizer / on-off", theme),
+        help_line("l", "next layout preset", theme),
+        help_line("M", "motion: full → reduced → off", theme),
         help_line("R", "reconnect", theme),
         help_line("q", "quit TUI (radio keeps playing)", theme),
         help_line("Q", "quit the core (confirm)", theme),
         Line::from(""),
         Line::from(Span::styled(
-            format!("tui {} · core {}", version::short(), core),
+            format!(" tui {} · core {}", version::short(), core),
             theme.muted,
         )),
         Line::from(Span::styled(
-            "v1: 20 library entries, no mouse, English labels",
+            " v1: 20 library entries, no mouse, English labels",
             theme.label,
         )),
     ];
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_footer(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    let hints = if app.search_editing {
+        "type query · enter search · esc cancel"
+    } else if app.screen == Screen::Help {
+        "? / esc close · q quit"
+    } else if app.screen == Screen::Search {
+        "j/k move · enter play · a favorite · / search · esc back · q quit"
+    } else if matches!(app.screen, Screen::Favorites | Screen::History) {
+        "j/k move · enter play · a favorite · f/h switch · q quit"
+    } else if area.width < 84 {
+        "j/k move · enter play · / search · ? help · q quit"
+    } else {
+        "j/k move · enter play · p pause · s stop · v viz · l layout · M motion · ? help · q quit"
+    };
     frame.render_widget(
-        Paragraph::new(lines).block(panel(" Help ", true, theme)),
+        Paragraph::new(Line::from(Span::styled(format!(" {hints}"), theme.label))),
         area,
     );
 }
@@ -445,9 +509,6 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
 fn draw_status(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let state = play_state(app.status.as_ref());
     let style = theme.status_style(state);
-    let [left_area, right_area] =
-        Layout::horizontal([Constraint::Min(1), Constraint::Length(36)]).areas(area);
-
     let glyph = if state == PlayState::Buffering {
         theme.glyphs.spinner(app.tick)
     } else {
@@ -457,22 +518,36 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         .status_note
         .clone()
         .unwrap_or_else(|| "ready".to_owned());
+    let [left_area, right_area] =
+        Layout::horizontal([Constraint::Min(1), Constraint::Length(40)]).areas(area);
     let left = Line::from(vec![
         Span::styled(glyph, style),
         Span::raw(" "),
         Span::styled(state.word(), style),
         Span::raw("  "),
-        Span::styled(message, theme.muted),
+        Span::styled(
+            text::truncate(&message, left_area.width.saturating_sub(14) as usize),
+            theme.muted,
+        ),
     ]);
 
-    let mut right_text = app
+    let theme_name = app
         .config_note
         .clone()
-        .unwrap_or_else(|| format!("theme: {}", theme.name));
+        .unwrap_or_else(|| theme.name.to_owned());
+    let mut right_text = format!(
+        "viz {} · {} · {theme_name}",
+        app.visualizer.as_str(),
+        app.motion.as_str()
+    );
     if !theme.color {
         right_text.push_str(" (no color)");
     }
-    let right = Line::from(Span::styled(right_text, theme.label)).alignment(Alignment::Right);
+    let right = Line::from(Span::styled(
+        text::truncate(&right_text, right_area.width as usize),
+        theme.label,
+    ))
+    .alignment(Alignment::Right);
 
     frame.render_widget(Paragraph::new(left), left_area);
     frame.render_widget(Paragraph::new(right), right_area);
@@ -519,7 +594,7 @@ fn draw_overlay(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let style = if app.overlay == Overlay::QuitConfirm {
         theme.danger
     } else {
-        theme.accent
+        theme.border_focus
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -552,23 +627,12 @@ fn draw_too_small(frame: &mut Frame, theme: &Theme) {
     frame.render_widget(text, middle);
 }
 
-fn panel(title: &str, focused: bool, theme: &Theme) -> Block<'static> {
-    let style = if focused {
-        theme.border_focus
-    } else {
-        theme.border
-    };
-    Block::default()
-        .borders(Borders::ALL)
-        .border_style(style)
-        .title(Span::styled(title.to_owned(), style))
-}
-
 fn station_row(
     station: &Station,
     selected: bool,
     playing_uuid: Option<&str>,
     theme: &Theme,
+    width: usize,
 ) -> Line<'static> {
     let marker = if playing_uuid == Some(station.uuid.as_str()) {
         theme.glyphs.state(PlayState::Playing)
@@ -577,17 +641,21 @@ fn station_row(
     } else {
         " "
     };
-    let name = text::clean(&station.name, 40);
+    let name = text::clean(&station.name, width.saturating_sub(18));
     Line::from(vec![
-        Span::raw(" "),
         Span::styled(marker.to_owned(), theme.accent),
         Span::raw(" "),
-        Span::styled(name, theme.text),
+        Span::styled(name, if selected { theme.accent } else { theme.text }),
         Span::raw("  "),
-        Span::styled(text::sanitize(&station.countrycode), theme.muted),
-        Span::raw("  "),
-        Span::styled(format!("{:>4}k", station.bitrate), theme.muted),
-        Span::raw("  "),
+        Span::styled(
+            format!(
+                "{} {:>4}k",
+                text::sanitize(&station.countrycode),
+                station.bitrate
+            ),
+            theme.muted,
+        ),
+        Span::raw(" "),
         Span::styled(
             theme.glyphs.favorite(station.favorite).to_owned(),
             theme.favorite,
@@ -614,11 +682,11 @@ fn volume_bar(app: &App, theme: &Theme) -> String {
         .status
         .as_ref()
         .map_or(0, |snapshot| snapshot.volume_percent());
-    let filled = (percent as usize * 20) / 100;
+    let filled = (percent as usize * 12) / 100;
     format!(
         "{}{} {percent:>3}%",
         theme.glyphs.gauge_filled().repeat(filled),
-        theme.glyphs.gauge_empty().repeat(20 - filled),
+        theme.glyphs.gauge_empty().repeat(12 - filled),
     )
 }
 
@@ -627,4 +695,121 @@ fn help_line(keys: &str, description: &str, theme: &Theme) -> Line<'static> {
         Span::styled(format!("  {keys:<12}"), theme.accent),
         Span::styled(description.to_owned(), theme.text),
     ])
+}
+
+#[cfg(test)]
+mod render_tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use super::*;
+    use crate::model::{Can, Station, StatusSnapshot, VisualizerKind};
+    use crate::theme::{GlyphSet, ThemeKind};
+
+    fn demo_app() -> App {
+        let mut app = App::new();
+        app.status = Some(StatusSnapshot {
+            schema: 1,
+            app: "orbitfm".to_owned(),
+            version: "0.24.0-rc.1".to_owned(),
+            state: "playing".to_owned(),
+            station: Some(Station {
+                uuid: "u1".to_owned(),
+                name: "Radio Paradise".to_owned(),
+                country: "United States".to_owned(),
+                countrycode: "US".to_owned(),
+                tags: "eclectic, chillout".to_owned(),
+                bitrate: 320,
+                codec: "AAC".to_owned(),
+                source: "radio".to_owned(),
+                favorite: true,
+            }),
+            volume: 0.7,
+            can: Can {
+                previous: true,
+                next: true,
+            },
+            sleep: None,
+            update: None,
+        });
+        app.library.favorites = vec![
+            Station {
+                uuid: "f1".to_owned(),
+                name: "KEXP 90.3 FM".to_owned(),
+                countrycode: "US".to_owned(),
+                bitrate: 192,
+                ..Station::default()
+            },
+            Station {
+                uuid: "f2".to_owned(),
+                name: "FIP".to_owned(),
+                countrycode: "FR".to_owned(),
+                bitrate: 128,
+                ..Station::default()
+            },
+        ];
+        app.visualizer = VisualizerKind::Bars;
+        for _ in 0..60 {
+            app.viz.tick(0.066, None, true);
+        }
+        app
+    }
+
+    fn render(app: &App, width: u16, height: u16) -> Vec<String> {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        let theme = Theme::new(ThemeKind::OrbitDark, true, GlyphSet::Unicode);
+        terminal
+            .draw(|frame| draw(frame, app, &theme))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn render_demo_frame() {
+        let width = std::env::var("COLS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(100u16);
+        let height = std::env::var("ROWS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(30u16);
+        for line in render(&demo_app(), width, height) {
+            println!("{line}");
+        }
+    }
+
+    #[test]
+    fn bars_use_subcell_eighth_blocks() {
+        let frame = render(&demo_app(), 100, 30).join("\n");
+        // cava-стиль: хотя бы один восьмой блок, а не только полные █.
+        assert!(
+            ["▁", "▂", "▃", "▄", "▅", "▆", "▇"]
+                .iter()
+                .any(|glyph| frame.contains(glyph)),
+            "no sub-cell blocks in frame:\n{frame}"
+        );
+    }
+
+    #[test]
+    fn footer_and_status_are_present() {
+        let frame = render(&demo_app(), 100, 30).join("\n");
+        assert!(frame.contains("q quit") || frame.contains("q quit TUI"));
+        assert!(frame.contains("viz bars"));
+        assert!(frame.contains("Radio Paradise"));
+    }
+
+    #[test]
+    fn narrow_layout_does_not_panic() {
+        let _ = render(&demo_app(), 60, 18);
+        let _ = render(&demo_app(), 79, 20);
+    }
 }

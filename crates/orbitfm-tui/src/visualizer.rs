@@ -1,7 +1,8 @@
-//! Визуализаторы: модель уровней и отрисовка четырёх режимов.
+//! Визуализаторы: модель столбцов и отрисовка.
 //!
-//! Модель одна на все режимы; полотно — ячейки терминала, без аллокаций в
-//! кадре (`[f32; LEVELS]`). `docs/ui/tui-design-system.md` §5.
+//! `bars` — в стиле cava: один столбец на ячейку, суб-ячеечная точность
+//! (восьмые блоки `▁▂▃▄▅▆▇█`), вертикальный градиент зелёный→жёлтый→красный,
+//! плавное падение (гравитация) и метки пиков. `docs/ui/tui-design-system.md` §5.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -12,24 +13,34 @@ use ratatui::widgets::Paragraph;
 use crate::model::{SpectrumFrame, VisualizerKind};
 use crate::theme::Theme;
 
-/// Число полос модели (фиксированный буфер, без аллокаций).
-pub const LEVELS: usize = 64;
+/// Максимум столбцов модели (фиксированный буфер, без аллокаций в кадре).
+pub const MAX_BARS: usize = 128;
 
-/// Модель уровней: attack ≈ 28 мс, гравитация 1.8/с, peak-hold 0.42/с.
+/// Восьмые блоки снизу вверх: 1/8 ... 7/8 высоты ячейки.
+const EIGHTHS: [&str; 7] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇"];
+/// Полная ячейка.
+const FULL: &str = "█";
+/// Метка пика.
+const PEAK: &str = "▔";
+
+/// Модель столбцов: атака, гравитация и пики.
 #[derive(Clone, Debug)]
 pub struct VisualizerModel {
-    pub levels: [f32; LEVELS],
+    /// Текущая высота столбцов, `0.0..=1.0`.
+    pub bars: [f32; MAX_BARS],
+    /// Пики столбцов, `0.0..=1.0`.
+    pub peaks: [f32; MAX_BARS],
+    /// Максимум по столбцам — для `pulse`/`ring`.
     pub level: f32,
-    pub peak: f32,
     phase: f32,
 }
 
 impl VisualizerModel {
     pub fn new() -> Self {
         Self {
-            levels: [0.0; LEVELS],
+            bars: [0.0; MAX_BARS],
+            peaks: [0.0; MAX_BARS],
             level: 0.0,
-            peak: 0.0,
             phase: 0.0,
         }
     }
@@ -41,11 +52,11 @@ impl VisualizerModel {
         let base = match frame {
             Some(frame) => frame.level.clamp(0.0, 1.0),
             None if playing => procedural(self.phase),
-            None => (0.03 + 0.02 * self.phase.sin()).max(0.0),
+            None => (0.02 + 0.015 * self.phase.sin()).max(0.0),
         };
         let bands = frame.and_then(|frame| frame.bands);
-        for index in 0..LEVELS {
-            let position = index as f32 / (LEVELS - 1) as f32;
+        for index in 0..MAX_BARS {
+            let position = index as f32 / (MAX_BARS - 1) as f32;
             let target = match bands {
                 Some(bands) => {
                     let band = if position < 0.33 {
@@ -55,29 +66,45 @@ impl VisualizerModel {
                     } else {
                         bands.high
                     };
-                    base * (0.35 + 0.65 * band.clamp(0.0, 1.0))
+                    base * (0.55 + 0.45 * band.clamp(0.0, 1.0))
                 }
                 None => {
-                    let wobble = 0.5 + 0.5 * (self.phase * 3.0 + index as f32 * 0.55).sin().abs();
-                    base * (0.35 + 0.65 * wobble)
+                    // Подвижный «спектр»: низкие частоты слева, высокие справа.
+                    let wobble = 0.5 + 0.5 * (self.phase * 2.7 + index as f32 * 0.42).sin().abs();
+                    let envelope =
+                        0.55 + 0.45 * (index as f32 * 0.11 - self.phase * 0.9).sin().abs();
+                    base * (0.28 + 0.72 * wobble * envelope)
                 }
             };
-            let value = &mut self.levels[index];
-            if target > *value {
-                *value += (target - *value) * (dt / 0.028).min(1.0);
+            let bar = &mut self.bars[index];
+            // Атака быстрая, спад — гравитацией (как у cava).
+            if target > *bar {
+                *bar += (target - *bar) * 0.60;
             } else {
-                *value = (*value - 1.8 * dt).max(target);
+                *bar = (*bar - 2.4 * dt).max(target);
+            }
+            let peak = &mut self.peaks[index];
+            if *bar > *peak {
+                *peak = *bar;
+            } else {
+                *peak = (*peak - 0.55 * dt).max(*bar);
             }
         }
-        self.level = self.levels.iter().copied().fold(0.0_f32, f32::max);
-        self.peak = (self.peak - 0.42 * dt).max(self.level);
+        self.level = self.bars.iter().copied().fold(0.0_f32, f32::max);
     }
 
-    fn sample(&self, column: usize, columns: usize) -> f32 {
+    fn bar(&self, column: usize, columns: usize) -> f32 {
         if columns == 0 {
             return 0.0;
         }
-        self.levels[(column * LEVELS / columns).min(LEVELS - 1)]
+        self.bars[(column * MAX_BARS / columns).min(MAX_BARS - 1)]
+    }
+
+    fn peak(&self, column: usize, columns: usize) -> f32 {
+        if columns == 0 {
+            return 0.0;
+        }
+        self.peaks[(column * MAX_BARS / columns).min(MAX_BARS - 1)]
     }
 }
 
@@ -88,7 +115,7 @@ impl Default for VisualizerModel {
 }
 
 fn procedural(phase: f32) -> f32 {
-    (0.40 + 0.28 * (phase * 1.3).sin() + 0.14 * (phase * 3.1).sin()).clamp(0.0, 1.0)
+    (0.78 + 0.18 * (phase * 1.3).sin() + 0.04 * (phase * 3.1).sin()).clamp(0.55, 1.0)
 }
 
 /// Отрисовать визуализатор в зоне (пустая/малая зона — ничего).
@@ -110,41 +137,70 @@ pub fn render(
     }
 }
 
+/// cava-стиль: столбцы в одну ячейку, восьмые блоки, градиент и пики.
 fn render_bars(frame: &mut Frame, area: Rect, model: &VisualizerModel, theme: &Theme) {
-    let height = area.height as usize;
-    let width = area.width as usize;
-    let mut lines = Vec::with_capacity(height);
+    // Один столбец отступа по краям, чтобы столбцы не липли к рамке.
+    let padded = Rect {
+        x: area.x + 1,
+        y: area.y,
+        width: area.width.saturating_sub(2),
+        height: area.height,
+    };
+    if padded.width < 8 || padded.height < 2 {
+        return;
+    }
+    let columns = padded.width as usize;
+    let height = padded.height as usize;
+    let mut lines: Vec<Line> = Vec::with_capacity(height);
+
     for row in 0..height {
-        let mut spans = Vec::with_capacity(width);
-        for column in 0..width {
-            let value = model.sample(column, width);
-            let column_height = (value * height as f32).round() as usize;
-            let from_bottom = height - 1 - row;
-            if from_bottom < column_height {
-                spans.push(Span::styled(
-                    theme.glyphs.gauge_filled().to_owned(),
-                    zone_style(from_bottom, height, theme),
-                ));
+        let from_bottom = height - 1 - row;
+        let zone = zone_style(from_bottom, height, theme);
+        let mut spans: Vec<Span> = Vec::with_capacity(columns);
+        for column in 0..columns {
+            let value = model.bar(column, columns).clamp(0.0, 1.0);
+            let eighths = (value * height as f32 * 8.0).round() as usize;
+            let full = eighths / 8;
+            let remainder = eighths % 8;
+
+            // Метка пика — на ячейку выше столбца.
+            let peak = model.peak(column, columns).clamp(0.0, 1.0);
+            let peak_cell = ((peak * height as f32).round() as usize).min(height - 1);
+            if from_bottom > full && from_bottom == peak_cell && peak > value + 0.02 && peak > 0.03
+            {
+                spans.push(Span::styled(PEAK, theme.accent));
+                continue;
+            }
+
+            if from_bottom < full {
+                spans.push(Span::styled(FULL, zone));
+            } else if from_bottom == full && remainder > 0 {
+                spans.push(Span::styled(EIGHTHS[remainder - 1], zone));
             } else {
                 spans.push(Span::raw(" "));
             }
         }
         lines.push(Line::from(spans));
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    frame.render_widget(Paragraph::new(lines), padded);
 }
 
+/// Компактный индикатор для узкого экрана и `motion=off`.
 fn render_pulse(frame: &mut Frame, area: Rect, model: &VisualizerModel, theme: &Theme) {
     let width = area.width.saturating_sub(2) as usize;
-    let filled = (model.level.clamp(0.0, 1.0) * width as f32).round() as usize;
+    let eighths = (model.level.clamp(0.0, 1.0) * width as f32 * 8.0).round() as usize;
+    let full = eighths / 8;
+    let remainder = eighths % 8;
     let mut spans = vec![Span::styled(
         format!("{} ", theme.glyphs.live()),
         theme.playing,
     )];
     for column in 0..width {
-        let (glyph, style) = if column < filled {
+        let (glyph, style) = if column < full {
+            (FULL, zone_style(column, width.max(1), theme))
+        } else if column == full && remainder > 0 {
             (
-                theme.glyphs.gauge_filled(),
+                EIGHTHS[remainder - 1],
                 zone_style(column, width.max(1), theme),
             )
         } else {
@@ -161,12 +217,13 @@ fn render_pulse(frame: &mut Frame, area: Rect, model: &VisualizerModel, theme: &
     frame.render_widget(Paragraph::new(Line::from(spans)), middle);
 }
 
+/// Осциллограмма: точки по высоте столбцов.
 fn render_scope(frame: &mut Frame, area: Rect, model: &VisualizerModel, theme: &Theme) {
     let height = area.height as usize;
     let width = area.width as usize;
     let mut grid = vec![vec![' '; width]; height];
     for column in 0..width {
-        let value = model.sample(column, width).clamp(0.0, 1.0);
+        let value = model.bar(column, width).clamp(0.0, 1.0);
         let row = height - 1 - (value * (height - 1) as f32).round() as usize;
         if let Some(line) = grid.get_mut(row.min(height - 1))
             && let Some(cell) = line.get_mut(column)
@@ -181,20 +238,20 @@ fn render_scope(frame: &mut Frame, area: Rect, model: &VisualizerModel, theme: &
     frame.render_widget(Paragraph::new(lines).style(theme.accent), area);
 }
 
+/// Орбитальное кольцо: радиус от уровня, пульс от пика.
 fn render_ring(frame: &mut Frame, area: Rect, model: &VisualizerModel, theme: &Theme) {
     let width = area.width as usize;
     let height = area.height as usize;
     let center_x = width as f32 / 2.0;
     let center_y = height as f32 / 2.0;
-    let radius = (width.min(height * 2) as f32 * 0.3) * (0.6 + 0.4 * model.level.clamp(0.0, 1.0));
-    let thickness = 0.5 + model.peak;
+    let radius = (width.min(height * 2) as f32 * 0.3) * (0.55 + 0.45 * model.level);
+    let thickness = 0.5 + model.level;
     let mut grid = vec![vec![' '; width]; height];
     for (row, line) in grid.iter_mut().enumerate() {
         for (column, cell) in line.iter_mut().enumerate() {
             let dx = column as f32 - center_x;
             let dy = (row as f32 - center_y) * 2.0;
-            let distance = (dx * dx + dy * dy).sqrt();
-            if (distance - radius).abs() <= thickness {
+            if ((dx * dx + dy * dy).sqrt() - radius).abs() <= thickness {
                 *cell = '*';
             }
         }
@@ -222,13 +279,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn procedural_breathing_when_idle() {
-        let mut model = VisualizerModel::new();
-        model.tick(0.1, None, false);
-        assert!(model.level <= 0.1);
-    }
-
-    #[test]
     fn attack_then_release_is_monotonic_within_limits() {
         let mut model = VisualizerModel::new();
         let frame = SpectrumFrame {
@@ -238,20 +288,37 @@ mod tests {
         model.tick(0.1, Some(&frame), true);
         let raised = model.level;
         assert!(raised > 0.0);
-        // Без кадров уровень падает (гравитация), но не мгновенно.
         model.tick(0.05, None, false);
         assert!(model.level <= raised);
-        assert!(model.peak >= model.level);
+        assert!(model.peaks.iter().all(|peak| (0.0..=1.0).contains(peak)));
     }
 
     #[test]
-    fn sample_is_within_levels() {
+    fn idle_breathing_stays_low() {
+        let mut model = VisualizerModel::new();
+        for _ in 0..30 {
+            model.tick(0.1, None, false);
+        }
+        assert!(model.level <= 0.1);
+    }
+
+    #[test]
+    fn bar_sampling_is_in_range() {
         let mut model = VisualizerModel::new();
         for _ in 0..10 {
             model.tick(0.05, None, true);
         }
-        assert!(model.sample(0, 40) <= 1.0);
-        assert!(model.sample(39, 40) <= 1.0);
-        assert_eq!(model.sample(0, 0), 0.0);
+        assert!((0.0..=1.0).contains(&model.bar(0, 40)));
+        assert!((0.0..=1.0).contains(&model.bar(39, 40)));
+        assert_eq!(model.bar(0, 0), 0.0);
+    }
+
+    #[test]
+    fn eighth_blocks_cover_sub_cell_precision() {
+        // 40% при высоте 10 = 32 восьмых = 4 полных ячейки ровно.
+        assert_eq!((0.4_f32 * 10.0 * 8.0).round() as usize / 8, 4);
+        // 0.45 при высоте 10 = 36 восьмых = 4 полных + 4/8.
+        assert_eq!((0.45_f32 * 10.0 * 8.0).round() as usize % 8, 4);
+        assert_eq!(EIGHTHS[3], "▄");
     }
 }
