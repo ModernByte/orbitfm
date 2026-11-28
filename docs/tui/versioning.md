@@ -20,26 +20,26 @@
                   │                              │
                   └──────────────┬───────────────┘
                                  ▼
-                     base semver  (0.1.0)
+                     base semver  (0.2.0)
                                  │
         build.rs  ──►  git sha + dirty, дата сборки (SOURCE_DATE_EPOCH)
                                  ▼
-        orbitfm-tui 0.1.0+abc1234def0-dirty
+        orbitfm-tui 0.2.0+abc1234def0-dirty
 ```
 
 | Компонент | Источник | Пример |
 |-----------|----------|--------|
-| Базовая версия | `[package].version` в `crates/orbitfm-tui/Cargo.toml` | `0.1.0` |
-| Переопределение на релизе | env `ORBITFM_TUI_VERSION` (ставит CI по тегу) | `0.2.0` |
+| Базовая версия | `[package].version` в `crates/orbitfm-tui/Cargo.toml` | `0.2.0` |
+| Переопределение на релизе | env `ORBITFM_TUI_VERSION` (ставит CI по тегу) | `0.3.0` |
 | git-состояние | `git rev-parse --short=12 HEAD` + `git status --porcelain` | `abc1234def0`, `abc1234def0-dirty` |
 | Дата сборки | `SOURCE_DATE_EPOCH` (воспроизводимость) или текущее UTC | `2026-11-21` |
 
 Раскрывается в `src/version.rs`:
 
-- `VERSION` — база (`0.1.0`);
+- `VERSION` — база (`0.2.0`);
 - `GIT` — `sha`, `sha-dirty` или `unknown`;
 - `BUILD_DATE` — `ГГГГ-ММ-ДД`;
-- `semver()` — `0.1.0+abc1234def0-dirty` (build-метаданные semver);
+- `semver()` — `0.2.0+abc1234def0-dirty` (build-метаданные semver);
 - `long()` — многострочная строка для `--version`.
 
 ---
@@ -57,7 +57,7 @@
 
 ```text
 $ orbitfm-tui --version
-orbitfm-tui 0.1.0+abc1234def0-dirty
+orbitfm-tui 0.2.0+abc1234def0-dirty
 git abc1234def0-dirty · build 2026-11-21 · working tree dirty
 core >= 0.18.0-rc.1 (ev 1, status schema 1)
 ```
@@ -88,8 +88,8 @@ TUI следует [SemVer](https://semver.org/lang/ru/):
 
 | Изменение | Версия |
 |-----------|--------|
-| Исправление поведения без смены UX | PATCH (`0.1.0 → 0.1.1`) |
-| Новая возможность/экран/визуализатор | MINOR (`0.1.0 → 0.2.0`) |
+| Исправление поведения без смены UX | PATCH (`0.2.0 → 0.2.1`) |
+| Новая возможность/экран/визуализатор | MINOR (`0.2.0 → 0.3.0`) |
 | Ломающее изменение UX или `tui.toml` вне аддитивности | MAJOR (`0.x.0 → 1.0.0`) |
 
 Практика трека: MINOR-версия совпадает с milestone

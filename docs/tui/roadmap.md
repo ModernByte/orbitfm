@@ -19,11 +19,11 @@
 
 | Версия | Название | Статус | Содержание | Версия ядра |
 |--------|----------|--------|------------|-------------|
-| **0.1.0** | Spark | План | MVP: подключение к ядру, Now Playing, транспорт, Favorites/History, Search, Help, `q`/`Q`, базовые `desk`/`minimal` | `>= 0.18.0-rc.1` |
-| **0.2.0** | Orbit | План | Визуализаторы `bars`/`ring`/`scope`/`pulse`, пресеты `desk`/`focus`/`library`/`minimal`/`dashboard`, менеджер модулей, `tui.toml`, motion, `events --spectrum` (если принято), приёмка | `>= 0.18.0-rc.1` |
+| **0.1.0** | Spark | Выпущен | MVP: подключение к ядру, Now Playing, транспорт, Favorites/History, Search, Help, `q`/`Q`, базовые `desk`/`minimal` | `>= 0.18.0-rc.1` |
+| **0.2.0** | Orbit | Выпущен (без `m` и `events --spectrum`) | Визуализаторы `bars`/`ring`/`scope`/`pulse`, пресеты `desk`/`focus`/`library`/`minimal`/`dashboard`, `tui.toml`, motion; компоновка `desk` по эскизу (библиотека/таблица/Now Playing/плеер); локальные фильтры и коллекции; `events --spectrum` (если принято), приёмка | `>= 0.18.0-rc.1` |
 | **0.3.0** | Deep Field | Later | `stars`/`heat`, прямой сокет, мышь, image protocol | later |
 | **1.0.0** | Polaris | Later | Заморозка контракта, нагрузка/память, локализация (опционально), решение о поставке принято и реализовано | later |
-| — | Headless | Отдельный трек | `--headless`/`ORBITFM_HEADLESS=1` — ядро без окна, разблокирует чистый SSH | отдельный ADR |
+| — | Headless | Сделан | `orbitfm --headless`: сервис без окна; TUI поднимает его сам (ADR-0047 рев. 4) | `>= 0.24.0-rc.2` |
 
 **Решения владельца (2026-11-21):** Android — на паузе, приоритет у TUI;
 `events --spectrum` — обязателен для 0.2.0 (`CRX-1` = P0); поставка — и
@@ -178,7 +178,7 @@ source-only (`cargo install`), и отдельный релизный артеф
 | T6-2 | Прямой сокет | P2 | L | tui-coreclient |
 | T6-3 | Мышь | P2 | M | tui-screens |
 | T6-4 | Image protocol | P2 | M | tui-visualizer |
-| HLR-1 | Headless-ядро | P2 | XL | tui-architect |
+| HLR-1 | Headless-ядро `--headless` | Сделан | L | tui-architect |
 | LOC-1 | Локализация TUI | P2 | L | tui-docs |
 | STB-1 | Стабилизация 1.0.0 | P2 | L | tui-lead |
 
@@ -195,8 +195,8 @@ DSN-0 → ADR-R3 → FND-1 → FND-2 → FND-6 → CLC-1 → CLC-2 → SCR-1
 ```
 
 Блокеры: **ADR-R3** (публичные поля `tui.toml`) и **решение владельца о старте
-кода**. Headless-трек (`HLR-1`) разблокирует сценарий чистого SSH, но не
-блокирует 0.1.0–0.2.0.
+кода**. Трек `HLR-1` закрыт: `orbitfm --headless` и автозапуск из TUI
+разблокировали чистый SSH.
 
 ---
 
@@ -204,7 +204,7 @@ DSN-0 → ADR-R3 → FND-1 → FND-2 → FND-6 → CLC-1 → CLC-2 → SCR-1
 
 | Риск | Влияние | Митигация |
 |------|---------|-----------|
-| Нет headless — чистый SSH не работает | Высокое | Честная ошибка в v1; отдельный ADR `HLR-1` |
+| Нет headless — чистый SSH не работает | Снят | `--headless` реализован; TUI поднимает сервис сам (`ORBITFM_TUI_AUTOSTART=0` — только подключение) |
 | `library` отдаёт только 20+20 | Среднее | Документированный лимит; later аддитивная пагинация IPC |
 | Задержки CLI-ребёнка | Среднее | Долгоживущий `events`; worker + таймаут 15 с; later сокет |
 | Терминальная инъекция из каталога | Высокое | Санитизация C0/C1/DEL/ESC/bidi + `unicode-width` |
@@ -225,7 +225,7 @@ DSN-0 → ADR-R3 → FND-1 → FND-2 → FND-6 → CLC-1 → CLC-2 → SCR-1
 - Локализация UI TUI.
 - Динамический заголовок окна, OSC 8.
 - Пятый релизный артефакт без решения владельца.
-- Headless-ядро — отдельный трек, не часть 0.1.0–0.2.0.
+- Headless-ядро реализовано флагом `orbitfm --headless` (ADR-0047 рев. 4), не отдельный трек.
 
 ---
 

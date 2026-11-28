@@ -2,10 +2,17 @@
 
 A lightweight terminal client for the **OrbitFM** internet radio player.
 
-`orbitfm-tui` does **not** contain an audio engine. It is an IPC client to a
-running `orbitfm` core: the core owns libmpv, MPRIS, the tray, the Radio Browser
-catalogue and `library.json`. The TUI only reads state and sends commands over
-the public CLI/IPC contract.
+The TUI is an IPC client to the `orbitfm` core: the core owns libmpv, MPRIS,
+the tray, the Radio Browser catalogue and `library.json`. The TUI only reads
+state and sends commands over the public CLI/IPC contract.
+
+When the core is not running, the TUI starts it automatically as a headless
+service (`orbitfm --headless`: IPC + audio, no window, no tray) and waits for
+IPC. Set `ORBITFM_TUI_AUTOSTART=0` to disable that and attach to a running core
+only. Autostart requires a core that knows `--headless`; with an older core,
+set `ORBITFM_TUI_AUTOSTART=0` and start the core manually. The TUI never opens
+a GUI; to switch a headless service back to the desktop app, run `orbitfm quit`
+and start the GUI normally.
 
 ## Install
 
@@ -37,7 +44,9 @@ Keys:
 | `r` | radio roulette |
 | `+` / `-` | volume |
 | `/` | search |
-| `f` / `h` | favorites / history |
+| `d` / `f` / `h` | discover / favorites / recently played |
+| `1` / `2` / `3` | filters: quality / favorites only / worldwide |
+| `c` | cycle genre collection |
 | `a` | toggle favorite |
 | `t` / `T` | sleep timer / clear |
 | `v` / `V` | next visualizer / on-off |
@@ -49,7 +58,8 @@ Keys:
 | `q` | quit the TUI (the radio keeps playing) |
 | `Q` | quit the core (with confirmation) |
 
-`q` never stops playback; the footer says so. `Q` asks for `y`/`n` first.
+`q` never stops playback; the header says `q Quit` and `Q` asks for `y`/`n`
+first. A core started by the TUI keeps playing after the TUI exits.
 
 ## Configuration
 

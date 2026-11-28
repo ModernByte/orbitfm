@@ -22,6 +22,9 @@ pub struct Runtime {
 
 impl Runtime {
     /// Поднять рантайм и сразу подключиться к ядру.
+    ///
+    /// Если ядро не запущено, `ensure_running` поднимает `orbitfm --headless` и
+    /// ждёт IPC; ошибка автозапуска не блокирует TUI, а показывается в статусе.
     pub fn start() -> Self {
         let client = CliCoreClient::discover();
         let (app_tx, app_rx) = mpsc::channel();
@@ -34,6 +37,9 @@ impl Runtime {
             command_tx,
             events: None,
         };
+        if let Err(error) = runtime.client.ensure_running() {
+            let _ = runtime.app_tx.send(AppEvent::Command(Err(error)));
+        }
         runtime.connect();
         runtime
     }

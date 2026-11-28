@@ -1553,20 +1553,23 @@ Intel Core i5-8210Y, Intel UHD Graphics 617, 8 ГБ, macOS 14.8.9).
       `crates/orbitfm-tui/README.md`
 - [ ] Волна 4 (остаток): `dashboard`, менеджер модулей (`m`),
       `events --spectrum` в ядре (обязателен для 0.2.0), `stars`/`heat`
-- [ ] T1: Cargo workspace и `crates/orbitfm-tui`, ratatui loop, экраны на
+- [x] T1: Cargo workspace и `crates/orbitfm-tui`, ratatui loop, экраны на
       mock-данных, terminal guard, минимальный размер 60×18
-- [ ] T2: `CliCoreClient`, поток `orbitfm events`, worker команд, Now Playing,
+- [x] T2: `CliCoreClient`, поток `orbitfm events`, worker команд, Now Playing,
       play/pause/stop/volume/next/previous/roulette, `q`/`Q`
-- [ ] T3: `library`, избранное и история, `play-library`, `favorite`, refresh
-- [ ] T4: `search`, корреляция `id`, `play-result` с fallback на `play`,
+- [x] T3: `library`, избранное и история, `play-library`, `favorite`, refresh
+- [x] T4: `search`, корреляция `id`, `play-result` с fallback на `play`,
       таймаут 15 с
 - [ ] T5: визуализаторы `bars`/`ring`/`scope`/`pulse`, пресеты `desk`/
       `focus`/`library`/`minimal`, менеджер модулей (btop-подобный),
       `tui.toml`, `events --spectrum` с fallback, Help, быстрый таймер сна,
       строка статуса, тесты, установка и live-приёмка
 - [ ] T6: визуализаторы `stars`/`heat`, прямой сокет, мышь, image protocol
-- [ ] Headless-ядро (`--headless` или `ORBITFM_HEADLESS=1`) — отдельный трек
-      для чистого SSH; TUI v1 требует уже запущенного ядра
+- [x] T5+: `desk` по эскизу владельца (шапка с часами, библиотека с жанрами
+      и фильтрами, таблица станций, Now Playing, нижний плеер, бренд);
+      локальные коллекции и фильтры
+- [x] Headless-ядро `orbitfm --headless` (ADR-0047 рев. 4): сервис без окна;
+      TUI поднимает его сам, `ORBITFM_TUI_AUTOSTART=0` — только подключение
 - [x] Решение владельца (2026-11-21): TUI распространяется и как source-only
       (`cargo install`), и как отдельный релизный артефакт; формат артефакта
       уточняет `tui-lead`
@@ -1614,8 +1617,8 @@ Intel Core i5-8210Y, Intel UHD Graphics 617, 8 ГБ, macOS 14.8.9).
   разделение оставшихся крупных файлов (`render/motion.rs`, `ui/globe_view.rs`,
   `app.rs`, `render/camera.rs`) и `src/lib.rs` под публичную поверхность
   native host.
-- **Headless-ядро**: `--headless`/`ORBITFM_HEADLESS=1` без egui-окна (IPC +
-  audio) — предпосылка для TUI на чистом SSH; отдельный ADR, версии нет.
+- **Headless-ядро**: `--headless` реализовано (IPC + audio без egui-окна,
+  ADR-0047 рев. 4); `ORBITFM_HEADLESS=1` как отдельный вход не добавлялся.
 
 ## Открытые решения — ждут ответа владельца
 

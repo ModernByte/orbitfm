@@ -17,6 +17,10 @@ use super::{CoreClient, CoreCommand, CoreError, CoreEvent, CoreReply, EventStrea
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 /// Шаг опроса `try_wait` при ожидании команды.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// Сколько TUI ждёт готовности IPC только что запущенного ядра.
+const AUTOSTART_TIMEOUT: Duration = Duration::from_secs(10);
+/// Шаг опроса IPC при автозапуске ядра.
+const AUTOSTART_POLL: Duration = Duration::from_millis(150);
 
 /// Клиент к ядру через установленный `orbitfm` в `PATH`/`ORBITFM_BIN`.
 #[derive(Debug, Clone)]
@@ -79,6 +83,54 @@ impl CliCoreClient {
         let _ = stderr.read_to_string(&mut err);
         Ok((status.code(), out, err))
     }
+
+    /// Ядро отвечает на `status`? `NotRunning` — сокета нет, всё остальное —
+    /// реальная ошибка, повторять запуск бессмысленно.
+    fn probe(&self) -> Result<(), CoreError> {
+        match self.run(&["status".to_owned()]) {
+            Ok((Some(0), _, _)) => Ok(()),
+            Ok((_, _, stderr)) if stderr.contains("не запущен") => {
+                Err(CoreError::NotRunning)
+            }
+            Ok((code, _, stderr)) => {
+                Err(CoreError::Command(format!("status: код {code:?} {stderr}")))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Поднять `orbitfm --headless` в отдельной сессии и дождаться IPC.
+    fn spawn_headless(&self) -> Result<(), CoreError> {
+        #[cfg(target_os = "linux")]
+        let spawned = Command::new("setsid")
+            .arg(&self.bin)
+            .arg("--headless")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .or_else(|_| self.spawn_direct());
+
+        #[cfg(not(target_os = "linux"))]
+        let spawned = self.spawn_direct();
+
+        let mut child = spawned.map_err(|error| CoreError::Io(error.to_string()))?;
+        // Core живёт дольше TUI: не убиваем и не ждём в UI-потоке, но
+        // переиспользуем поток-сторож, чтобы процесс не стал зомби.
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+
+    fn spawn_direct(&self) -> std::io::Result<std::process::Child> {
+        Command::new(&self.bin)
+            .arg("--headless")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    }
 }
 
 /// `spawn` с коротким ретраем на `ETXTBSY` (26): редкая гонка, когда файл
@@ -104,6 +156,28 @@ fn spawn_retrying(bin: &std::path::Path, args: &[String]) -> std::io::Result<std
 }
 
 impl CoreClient for CliCoreClient {
+    fn ensure_running(&mut self) -> Result<(), CoreError> {
+        match self.probe() {
+            Ok(()) => return Ok(()),
+            Err(CoreError::NotRunning) => {}
+            Err(error) => return Err(error),
+        }
+        if autostart_disabled() {
+            return Err(CoreError::NotRunning);
+        }
+        self.spawn_headless()?;
+        let deadline = Instant::now() + AUTOSTART_TIMEOUT;
+        loop {
+            if self.probe().is_ok() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(CoreError::Io("ядро не поднялось за 10 секунд".to_owned()));
+            }
+            thread::sleep(AUTOSTART_POLL);
+        }
+    }
+
     fn start_events(&mut self, spectrum: bool) -> Result<EventStream, CoreError> {
         let mut args = vec!["events".to_owned()];
         if spectrum {
@@ -181,6 +255,18 @@ impl CoreClient for CliCoreClient {
     }
 }
 
+/// `ORBITFM_TUI_AUTOSTART=0|false|no` выключает старт ядра из TUI.
+fn autostart_disabled() -> bool {
+    std::env::var("ORBITFM_TUI_AUTOSTART")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        })
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +307,14 @@ mod tests {
             client.execute(CoreCommand::Stop),
             Err(CoreError::NotRunning)
         );
+    }
+
+    #[test]
+    fn ensure_running_accepts_already_running_core() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = fake_bin(dir.path(), "echo ok");
+        let mut client = CliCoreClient::with_bin(bin);
+        assert_eq!(client.ensure_running(), Ok(()));
     }
 
     #[test]

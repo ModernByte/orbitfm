@@ -21,7 +21,6 @@ pub use crate::model::PlayState;
 /// Экран.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
-    NowPlaying,
     Search,
     Favorites,
     History,
@@ -66,6 +65,30 @@ pub enum Action {
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 
+/// Локальные фильтры левой панели. Они не меняют состав библиотеки ядра,
+/// только то, какие строки видны в списке.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filters {
+    /// Только `bitrate >= 192`.
+    pub high_quality: bool,
+    /// Только станции с `favorite == true`.
+    pub favorites_only: bool,
+    /// Все страны; выключено — только страна текущей станции.
+    pub worldwide: bool,
+}
+
+impl Default for Filters {
+    fn default() -> Self {
+        // «Around the World» включён: стартовая библиотека не должна
+        // схлопываться до страны текущей станции.
+        Self {
+            high_quality: false,
+            favorites_only: false,
+            worldwide: true,
+        }
+    }
+}
+
 /// Состояние приложения.
 #[derive(Debug)]
 pub struct App {
@@ -87,6 +110,9 @@ pub struct App {
     pub visualizer: VisualizerKind,
     pub visualizer_enabled: bool,
     pub viz: VisualizerModel,
+    pub filters: Filters,
+    /// Выбранный жанр-«коллекция» из локальной библиотеки.
+    pub collection: Option<String>,
     pub config: TuiConfig,
     save_at: Option<Instant>,
     pub selection: usize,
@@ -116,7 +142,7 @@ impl App {
             compat_error: None,
             status_note: None,
             config_note: None,
-            screen: Screen::NowPlaying,
+            screen: Screen::Favorites,
             overlay: Overlay::None,
             search_input: String::new(),
             search_editing: false,
@@ -129,6 +155,8 @@ impl App {
             visualizer,
             visualizer_enabled: true,
             viz: VisualizerModel::new(),
+            filters: Filters::default(),
+            collection: None,
             config,
             save_at: None,
             selection: 0,
@@ -154,14 +182,105 @@ impl App {
         }
     }
 
-    /// Выбранная станция активного экрана.
-    pub fn selected_station(&self) -> Option<&Station> {
-        self.active_list().get(self.selection)
+    /// Строки активного экрана после локальных фильтров панели.
+    pub fn visible_stations(&self) -> Vec<&Station> {
+        let country = if self.filters.worldwide {
+            None
+        } else {
+            self.status
+                .as_ref()
+                .and_then(|snapshot| snapshot.current_station())
+                .map(|station| station.countrycode.as_str())
+                .filter(|code| !code.is_empty())
+        };
+        self.active_list()
+            .iter()
+            .filter(|station| {
+                (!self.filters.high_quality || station.bitrate >= 192)
+                    && (!self.filters.favorites_only || station.favorite)
+                    && country.is_none_or(|code| station.countrycode.eq_ignore_ascii_case(code))
+                    && self
+                        .collection
+                        .as_ref()
+                        .is_none_or(|tag| station_has_tag(station, tag))
+            })
+            .collect()
     }
 
-    /// Ограничить выбор размером списка.
+    /// Жанры-«коллекции» из локальной библиотеки: `(tag, count)` по убыванию.
+    pub fn collections(&self) -> Vec<(String, usize)> {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        let stations = self
+            .library
+            .favorites
+            .iter()
+            .chain(self.library.history.iter());
+        for station in stations {
+            for tag in station.tags.split(',') {
+                let tag = tag.trim();
+                if tag.is_empty() || tag.chars().count() > 24 {
+                    continue;
+                }
+                match counts
+                    .iter_mut()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(tag))
+                {
+                    Some((_, count)) => *count += 1,
+                    None => counts.push((tag.to_owned(), 1)),
+                }
+            }
+        }
+        counts.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        counts.truncate(8);
+        counts
+    }
+
+    /// Переключить фильтр `high_quality`/`favorites_only`/`worldwide`.
+    pub fn toggle_filter(&mut self, index: u8) {
+        match index {
+            1 => self.filters.high_quality = !self.filters.high_quality,
+            2 => self.filters.favorites_only = !self.filters.favorites_only,
+            3 => self.filters.worldwide = !self.filters.worldwide,
+            _ => return,
+        }
+        self.selection = 0;
+    }
+
+    /// Следующая коллекция по кругу: `None → tag1 → ... → None`.
+    pub fn next_collection(&mut self) {
+        let names: Vec<String> = self
+            .collections()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        if names.is_empty() {
+            self.collection = None;
+            return;
+        }
+        let next = match &self.collection {
+            None => Some(names[0].clone()),
+            Some(current) => {
+                let index = names
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(current));
+                match index {
+                    Some(index) if index + 1 < names.len() => Some(names[index + 1].clone()),
+                    _ => None,
+                }
+            }
+        };
+        self.collection = next;
+        self.selection = 0;
+    }
+
+    /// Выбранная станция активного экрана.
+    pub fn selected_station(&self) -> Option<&Station> {
+        self.visible_stations().get(self.selection).copied()
+    }
+
+    /// Ограничить выбор размером видимого списка.
     pub fn clamp_selection(&mut self) {
-        let len = self.active_list().len();
+        let len = self.visible_stations().len();
         self.selection = self.selection.min(len.saturating_sub(1));
     }
 
@@ -298,7 +417,7 @@ impl App {
 
         // Help-экран закрывается `?`/`Esc`; `q` продолжает работать.
         if self.screen == Screen::Help && matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
-            self.screen = Screen::NowPlaying;
+            self.screen = Screen::Favorites;
             return Vec::new();
         }
 
@@ -368,6 +487,27 @@ impl App {
                 self.selection = 0;
                 vec![Action::Command(CoreCommand::Library)]
             }
+            KeyCode::Char('d') => {
+                self.screen = Screen::Search;
+                self.selection = 0;
+                Vec::new()
+            }
+            KeyCode::Char('1') => {
+                self.toggle_filter(1);
+                Vec::new()
+            }
+            KeyCode::Char('2') => {
+                self.toggle_filter(2);
+                Vec::new()
+            }
+            KeyCode::Char('3') => {
+                self.toggle_filter(3);
+                Vec::new()
+            }
+            KeyCode::Char('c') => {
+                self.next_collection();
+                Vec::new()
+            }
             KeyCode::Char('/') => {
                 self.screen = Screen::Search;
                 self.search_editing = true;
@@ -387,7 +527,7 @@ impl App {
                 Vec::new()
             }
             KeyCode::Char('G') => {
-                self.selection = self.active_list().len().saturating_sub(1);
+                self.selection = self.visible_stations().len().saturating_sub(1);
                 Vec::new()
             }
             KeyCode::Enter => self.play_selected(),
@@ -478,7 +618,7 @@ impl App {
     }
 
     fn move_selection(&mut self, delta: isize) {
-        let len = self.active_list().len();
+        let len = self.visible_stations().len();
         if len == 0 {
             self.selection = 0;
             return;
@@ -517,6 +657,14 @@ impl Default for App {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Станция содержит жанр `tag` (без учёта регистра, по списку через запятую).
+fn station_has_tag(station: &Station, tag: &str) -> bool {
+    station
+        .tags
+        .split(',')
+        .any(|value| value.trim().eq_ignore_ascii_case(tag))
 }
 
 /// `M:SS` / `H:MM:SS` без новых зависимостей.
@@ -759,5 +907,58 @@ mod tests {
                 .as_deref()
                 .is_some_and(|n| n.contains("schema"))
         );
+    }
+
+    #[test]
+    fn filters_reduce_visible_list_and_keep_selection_sane() {
+        let mut app = App::new();
+        app.screen = Screen::Favorites;
+        app.library.favorites = vec![
+            Station {
+                uuid: "a".to_owned(),
+                name: "A".to_owned(),
+                bitrate: 96,
+                countrycode: "DE".to_owned(),
+                tags: "Jazz, Chillout".to_owned(),
+                favorite: true,
+                ..Station::default()
+            },
+            Station {
+                uuid: "b".to_owned(),
+                name: "B".to_owned(),
+                bitrate: 320,
+                countrycode: "US".to_owned(),
+                tags: "Electronic".to_owned(),
+                ..Station::default()
+            },
+        ];
+        assert_eq!(app.visible_stations().len(), 2);
+        app.on_key(key(KeyCode::Char('1')));
+        assert!(app.filters.high_quality);
+        assert_eq!(app.visible_stations().len(), 1);
+        assert_eq!(app.selected_station().map(|s| s.uuid.as_str()), Some("b"));
+        app.on_key(key(KeyCode::Char('2')));
+        assert!(app.visible_stations().is_empty());
+        // Выбор не выходит за пределы пустого списка.
+        app.on_key(key(KeyCode::Char('j')));
+        assert_eq!(app.selection, 0);
+    }
+
+    #[test]
+    fn collection_cycles_through_local_tags() {
+        let mut app = App::new();
+        app.library.favorites = vec![Station {
+            uuid: "a".to_owned(),
+            name: "A".to_owned(),
+            tags: "Electronic, Ambient".to_owned(),
+            ..Station::default()
+        }];
+        assert_eq!(app.collections().len(), 2);
+        app.on_key(key(KeyCode::Char('c')));
+        assert!(app.collection.is_some());
+        app.on_key(key(KeyCode::Char('c')));
+        assert!(app.collection.is_some());
+        app.on_key(key(KeyCode::Char('c')));
+        assert!(app.collection.is_none());
     }
 }
