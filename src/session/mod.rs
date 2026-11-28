@@ -674,6 +674,12 @@ impl Session {
         self.window.hide();
     }
 
+    /// Headless-сервис: окна нет и не будет. Статус и трей должны видеть
+    /// скрытое окно, а не «видимое» по умолчанию (ADR-0047 рев. 4).
+    pub(crate) fn mark_headless(&mut self) {
+        self.window.mark_hidden();
+    }
+
     pub(crate) fn show(&mut self) {
         self.window.show();
     }

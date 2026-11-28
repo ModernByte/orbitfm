@@ -1,10 +1,10 @@
 # Модуль: TUI (orbitfm-tui)
 
-**Путь в коде (план):** `crates/orbitfm-tui/`  
+**Путь в коде:** `crates/orbitfm-tui/`  
 **Ответственность:** терминальный клиент к работающему ядру OrbitFM: состояние,
 поиск, избранное, история, управление эфиром и таймером сна, визуализаторы и
 настраиваемая компоновка модулей.  
-**Зависимости (план):** ratatui 0.30.2, crossterm 0.29.0 (через ре-экспорт
+**Зависимости:** ratatui 0.30.2, crossterm 0.29.0 (через ре-экспорт
 ratatui), unicode-width 0.2.3, serde, serde_json, toml 1.1, thiserror
 
 ---
@@ -23,10 +23,10 @@ ratatui), unicode-width 0.2.3, serde, serde_json, toml 1.1, thiserror
 3. Не нарушить single-instance: ядро остаётся единственным владельцем аудио,
    MPRIS, трея и библиотеки.
 
-Кода в репозитории пока нет: это модульная спецификация для этапов T1–T6.
-Визуализаторы и компоновки — обязательная часть продукта (ADR-0047 §9), а не
-необязательный декор: они используют существующие метрики эфира и не меняют
-аудио-ядро.
+Этапы T1–T5 и T5+ реализованы (см. §12); остаются менеджер модулей,
+`events --spectrum` в ядре и `stars`/`heat`. Визуализаторы и компоновки —
+обязательная часть продукта (ADR-0047 §9), а не необязательный декор: они
+используют существующие метрики эфира и не меняют аудио-ядро.
 
 ## 2. Состав crate (план)
 
@@ -36,6 +36,7 @@ crates/orbitfm-tui/
 └── src/
     ├── main.rs              # terminal guard, event loop, wiring
     ├── app.rs               # состояние, экраны, обработка клавиш
+    ├── clock.rs             # часы UTC шапки без внешних зависимостей
     ├── model.rs             # UI-модели: станция, состояние, библиотека
     ├── config.rs            # tui.toml: layout/modules/visualizer/ui
     ├── text.rs              # санитизация, unicode-width, обрезка
@@ -49,7 +50,10 @@ crates/orbitfm-tui/
         ├── mod.rs           # каркас, layout, строка статуса
         ├── layout.rs        # пресеты desk/focus/library/minimal/dashboard
         ├── modules.rs       # менеджер модулей и видимость
-        ├── now_playing.rs
+        ├── now_playing.rs   # панель Now Playing, LIVE-шкала, метаданные
+        ├── sidebar.rs       # LIBRARY, COLLECTIONS, FILTERS
+        ├── stations.rs      # таблица Station/Location/Genre/Sig
+        ├── player.rs        # нижний плеер: транспорт, громкость, эквалайзер
         ├── search.rs
         ├── library.rs       # избранное и история
         ├── help.rs
@@ -115,6 +119,8 @@ struct App {
     status_line: StatusLine,
     config: TuiConfig,              // ui/modules/visualizer из tui.toml
     layout: LayoutState,            // пресет, фокус, видимость модулей
+    filters: Filters,               // High Quality / Favorites Only / Worldwide
+    collection: Option<String>,     // выбранный жанр из локальной библиотеки
     visualizer: VisualizerState,    // режим, модель, источник данных
     should_quit: bool,
 }
@@ -423,6 +429,9 @@ bars = 32              # 8..=64, только для bars
 |----------|---------|----------|
 | везде | `q` | выйти из TUI, ядро не трогать |
 | везде | `Q` | подтверждение выхода из ядра |
+| везде | `d` | экран Discover (поиск) |
+| везде | `1`/`2`/`3` | фильтры: High Quality / Favorites Only / Around the World |
+| везде | `c` | следующая жанровая коллекция |
 | везде | `?` | Help |
 | везде | `Tab`/`Shift-Tab` | фокус следующего/предыдущего видимого модуля |
 | везде | `v` | следующий визуализатор |
@@ -540,7 +549,8 @@ Live-приёмка после T1–T5:
 
 ## 11. Ограничения v1
 
-- Требуется запущенное ядро; чистый SSH ждёт headless-режим (отдельный ADR).
+- Ядро поднимается автоматически (`orbitfm --headless`) при старте TUI;
+  отключается `ORBITFM_TUI_AUTOSTART=0` — тогда нужен уже работающий сервис.
 - Нет полного списка избранного: `library` отдаёт 20 записей.
 - Нет мыши, favicon, изображений, настроек, тем ядра и `play-url`.
 - Нет локализации: английские подписи, строки `status.ui` не смешиваются.
@@ -564,10 +574,12 @@ Live-приёмка после T1–T5:
 | T3 | `library`, избранное/история, `play-library`, `favorite`, refresh | сделан |
 | T4 | `search`, корреляция `id`, `play-result`/`play`, таймаут | сделан (буферизация кадра раньше `id` — к волне 4) |
 | T5 | `bars`/`ring`/`scope`/`pulse`, пресеты компоновок, менеджер модулей, `tui.toml`, `events --spectrum` + fallback, Help, sleep prompt, README, приёмка | частично: визуализаторы, пресеты `desk`/`focus`/`minimal`, `motion`, запись `tui.toml`, Help, sleep prompt сделаны; менеджер модулей, `dashboard`, `spectrum`, README — нет |
+| T5+ | Headless-сервис ядра (`orbitfm --headless`) и автозапуск из TUI; компоновка `desk` по эскизу (шапка, библиотека, таблица, Now Playing, плеер, бренд); локальные фильтры и коллекции | сделан |
 | T6 | `stars`/`heat`, direct socket, mouse, image protocol | не начат |
 
-Headless-ядро — отдельный трек, не блокирует T1–T5, но нужен для сценария
-«чистый SSH без графической сессии».
+Headless-ядро реализовано флагом `--headless`: TUI сам поднимает сервис на
+чистой консоли, а `ORBITFM_TUI_AUTOSTART=0` возвращает режим «только
+подключение» (`docs/interfaces/16-tui.md` §10).
 
 ## 13. Связанные документы
 

@@ -5,6 +5,7 @@
 //! состояние в `App`, эффекты в `Runtime`.
 
 mod app;
+mod clock;
 mod config;
 mod core_client;
 mod model;
@@ -49,7 +50,14 @@ fn main() -> io::Result<()> {
     let mut app = App::with_config(loaded.config.clone());
     app.config_note = loaded.note();
 
+    // Ядро может быть не запущено: показываем честный экран, пока
+    // `Runtime::start` поднимает `orbitfm --headless` и ждёт IPC.
+    terminal.draw(|frame| ui::draw_starting(frame, &theme))?;
+
     let mut runtime = Runtime::start();
+    // Ядро публикует состояние сразу, а библиотеку — по запросу: без этого
+    // стартовая таблица Favorites осталась бы пустой до первого `f`/`h`.
+    runtime.send_command(crate::core_client::CoreCommand::Library);
 
     while !app.should_quit {
         terminal.draw(|frame| ui::draw(frame, &app, &theme))?;
@@ -120,14 +128,17 @@ fn help_text() -> String {
          \x20   -h, --help       Print help\n\
          \x20   -V, --version    Print version and compatibility\n\
          \n\
+         The core `orbitfm` is started automatically as a headless service\n\
+         (`orbitfm --headless`) when not already running. Set\n\
+         ORBITFM_TUI_AUTOSTART=0 to attach to a running core only.\n\
+         \n\
          KEYS:\n\
          \x20   j/k move · enter play · p/space pause · s stop\n\
          \x20   [/] prev/next · r roulette · +/- volume\n\
-         \x20   / search · f favorites · h history · a favorite\n\
+         \x20   / search · d discover · f favorites · h history · a favorite\n\
+         \x20   1/2/3 filters · c genre collection\n\
          \x20   t/T sleep timer · R reconnect · ? help\n\
-         \x20   q quit TUI (radio keeps playing) · Q quit the core\n\
-         \n\
-         The core `orbitfm` must already be running; this client does not start it.\n",
+         \x20   q quit TUI (radio keeps playing) · Q quit the core\n",
         version::semver()
     )
 }

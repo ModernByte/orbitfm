@@ -17,6 +17,11 @@ pub type EventStream = Receiver<CoreEvent>;
 
 /// Клиент ядра: долгоживущая подписка + one-shot команды.
 pub trait CoreClient: Send {
+    /// Убедиться, что ядро запущено; при необходимости поднять headless-сервис.
+    ///
+    /// Вызывается только на старте TUI: переподключение после разрыва ядро не
+    /// перезапускает (`docs/interfaces/16-tui.md` §10).
+    fn ensure_running(&mut self) -> Result<(), CoreError>;
     /// Запускает `orbitfm events` (`spectrum` добавляет `--spectrum`).
     fn start_events(&mut self, spectrum: bool) -> Result<EventStream, CoreError>;
     /// Выполняет one-shot команду.

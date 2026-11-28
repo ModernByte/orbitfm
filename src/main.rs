@@ -120,6 +120,7 @@ OrbitFM — 3D Interactive Global Radio Player
   quit                 Завершить процесс
 
 Опции:
+  --headless        Запустить ядро без окна (IPC + аудио для TUI)
   -h, --help        Показать эту справку
   -V, --version     Показать версию
 
@@ -138,7 +139,12 @@ enum Invocation {
     Integration(integration::Command),
     NativeHost,
     Update(update::cli::Args),
-    Command { command: IpcCommand, explicit: bool },
+    /// `orbitfm --headless`: ядро без egui-окна — сервис для `orbitfm-tui`.
+    Headless,
+    Command {
+        command: IpcCommand,
+        explicit: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -156,6 +162,17 @@ fn main() -> Result<()> {
                 .build()
                 .context("не удалось создать async runtime обновлений")?;
             return update::cli::run(&runtime, &args);
+        }
+        Invocation::Headless => {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("orbitfm-async")
+                .enable_all()
+                .build()
+                .context("не удалось создать async runtime")?;
+            let result = launch(&runtime, &IpcCommand::Toggle, false, true);
+            drop(runtime);
+            return result;
         }
         Invocation::Command { command, explicit } => (command, explicit),
     };
@@ -191,6 +208,12 @@ fn parse_invocation() -> Result<Invocation> {
             Ok(Invocation::Version)
         }
         Some("integration") => integration::parse(&args[1..]).map(Invocation::Integration),
+        Some("--headless") => {
+            if args.len() > 1 {
+                bail!("--headless не принимает дополнительных аргументов");
+            }
+            Ok(Invocation::Headless)
+        }
         Some("native-host") => {
             if args.len() > 1 {
                 bail!("native-host не принимает аргументов: его запускает браузер");
@@ -256,13 +279,21 @@ fn route_command(
         bail!("OrbitFM не запущен");
     }
 
-    launch(runtime, command, explicit)
+    launch(runtime, command, explicit, false)
 }
 
-fn launch(runtime: &tokio::runtime::Runtime, command: &IpcCommand, explicit: bool) -> Result<()> {
+fn launch(
+    runtime: &tokio::runtime::Runtime,
+    command: &IpcCommand,
+    explicit: bool,
+    headless: bool,
+) -> Result<()> {
     let wake = WakeHandle::default();
     let mut server = match runtime.block_on(IpcServer::try_bind()) {
         Ok(server) => server,
+        Err(IpcError::AlreadyRunning) if headless => {
+            bail!("OrbitFM уже запущен");
+        }
         Err(IpcError::AlreadyRunning) => {
             return resend_to_starting_instance(runtime, command, explicit);
         }
@@ -287,7 +318,13 @@ fn launch(runtime: &tokio::runtime::Runtime, command: &IpcCommand, explicit: boo
     // Отдельный `std::thread` внутри: блокирующий ksni входит в свой общий
     // process-global current-thread runtime, поэтому вызов с воркера `runtime`
     // упал бы паникой (ADR-0020, п. 4). Без SNI-хоста возвращает `None`.
-    let tray = tray::spawn(APP_ID, WINDOW_TITLE, wake.waker());
+    // В headless трея нет: иконка, которая не может показать окно, только
+    // вводит в заблуждение (ADR-0047 рев. 4).
+    let tray = if headless {
+        None
+    } else {
+        tray::spawn(APP_ID, WINDOW_TITLE, wake.waker())
+    };
     let radio = RadioBrowserClient::new();
     let library = match StationLibrary::load_default() {
         Ok(library) => {
@@ -382,7 +419,11 @@ fn launch(runtime: &tokio::runtime::Runtime, command: &IpcCommand, explicit: boo
     // Модалка настроек не выражается через режим окна: флаг передаётся в цикл
     // отдельно и открывает её поверх первого показа (ADR-0037).
     let open_settings = matches!(command, IpcCommand::Settings);
-    let gui_result = run_session(commands, wake, services, first_mode, open_settings);
+    let gui_result = if headless {
+        run_headless(commands, wake, services)
+    } else {
+        run_session(commands, wake, services, first_mode, open_settings)
+    };
 
     let _ = shutdown_tx.send(());
     let server_exit = runtime
@@ -484,6 +525,30 @@ fn run_session(
                 // Стол показывается следующей итерацией (surface — Desk).
                 continue;
             }
+        }
+    }
+}
+
+/// Головной сервисный цикл без окна (ADR-0047 §6, `--headless`).
+///
+/// Использует тот же `Session::park`, что и скрытое GUI-окно: IPC, MPRIS,
+/// аудио, таймер сна и публикация `events` работают без egui. Трей в headless
+/// не создаётся, запросы показа окна игнорируются — поднять GUI можно только
+/// обычным запуском.
+fn run_headless(
+    commands: tokio::sync::mpsc::Receiver<ipc::IpcRequest>,
+    wake: WakeHandle,
+    services: AppServices,
+) -> Result<()> {
+    let mut session = Session::new(commands, wake, services);
+    session.mark_headless();
+    loop {
+        match session.park() {
+            ParkOutcome::Quit => {
+                session.flush_stats_on_exit();
+                return Ok(());
+            }
+            ParkOutcome::Show | ParkOutcome::Settings | ParkOutcome::Warn => {}
         }
     }
 }

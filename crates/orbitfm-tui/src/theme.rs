@@ -63,14 +63,6 @@ impl GlyphSet {
         }
     }
 
-    /// Маркер «тишина».
-    pub fn idle(self) -> &'static str {
-        match self {
-            Self::Unicode => "○",
-            Self::Ascii => "o",
-        }
-    }
-
     /// Маркер избранного.
     pub fn favorite(self, on: bool) -> &'static str {
         match (self, on) {
@@ -105,6 +97,50 @@ impl GlyphSet {
         }
     }
 
+    /// Маркер включённого фильтра/переключателя.
+    pub fn toggle(self, on: bool) -> &'static str {
+        match (self, on) {
+            (Self::Unicode, true) => "◉",
+            (Self::Unicode, false) => "○",
+            (Self::Ascii, true) => "[x]",
+            (Self::Ascii, false) => "[ ]",
+        }
+    }
+
+    /// Маркер библиотеки/станции.
+    pub fn station(self) -> &'static str {
+        match self {
+            Self::Unicode => "◉",
+            Self::Ascii => "o",
+        }
+    }
+
+    /// Обложка-заглушка в плеере (изображения в TUI v1 запрещены).
+    pub fn cover(self) -> &'static str {
+        match self {
+            Self::Unicode => "◍",
+            Self::Ascii => "[]",
+        }
+    }
+
+    /// Транспорт в нижней панели.
+    pub fn transport(self, action: Transport) -> &'static str {
+        match (self, action) {
+            (Self::Unicode, Transport::Shuffle) => "⤨",
+            (Self::Unicode, Transport::Previous) => "⏮",
+            (Self::Unicode, Transport::Play) => "▶",
+            (Self::Unicode, Transport::Pause) => "‖",
+            (Self::Unicode, Transport::Next) => "⏭",
+            (Self::Unicode, Transport::Repeat) => "↻",
+            (Self::Ascii, Transport::Shuffle) => "~",
+            (Self::Ascii, Transport::Previous) => "|<",
+            (Self::Ascii, Transport::Play) => ">",
+            (Self::Ascii, Transport::Pause) => "||",
+            (Self::Ascii, Transport::Next) => ">|",
+            (Self::Ascii, Transport::Repeat) => "R",
+        }
+    }
+
     /// Кадр спиннера (10 кадров).
     pub fn spinner(self, tick: u64) -> &'static str {
         const UNICODE: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -114,6 +150,17 @@ impl GlyphSet {
             Self::Ascii => ASCII[(tick % ASCII.len() as u64) as usize],
         }
     }
+}
+
+/// Действие транспорта для глифа в нижней панели.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Shuffle,
+    Previous,
+    Play,
+    Pause,
+    Next,
+    Repeat,
 }
 
 /// Тема интерфейса: один акцент плюс неизменная семантика статусов.
@@ -185,6 +232,8 @@ pub struct Theme {
     pub favorite: Style,
     pub warning: Style,
     pub danger: Style,
+    /// Полное выделение строки: фон акцента (или REVERSED без цвета).
+    pub selection: Style,
     /// Тепловая рампа визуализатора (низ → середина → верх).
     pub viz_low: Style,
     pub viz_mid: Style,
@@ -209,6 +258,14 @@ impl Theme {
         let plain = |c: Color| styled(c, Modifier::empty());
         let dim = |c: Color| styled(c, Modifier::DIM);
         let bold = |c: Color| styled(c, Modifier::BOLD);
+        let selection = if color {
+            Style::new()
+                .fg(Color::Black)
+                .bg(accent_color)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().add_modifier(Modifier::REVERSED)
+        };
 
         Self {
             name: kind.as_str(),
@@ -229,6 +286,7 @@ impl Theme {
             favorite: plain(Color::Yellow),
             warning: plain(Color::Yellow),
             danger: plain(Color::Red),
+            selection,
             viz_low: plain(Color::Green),
             viz_mid: plain(Color::Yellow),
             viz_high: plain(Color::Red),
@@ -310,6 +368,19 @@ mod tests {
             theme.status_style(PlayState::Error)
         );
         assert_eq!(theme.status_style(PlayState::Playing), theme.playing);
+    }
+
+    #[test]
+    fn selection_inverts_without_color() {
+        let theme = Theme::new(ThemeKind::OrbitDark, false, GlyphSet::Ascii);
+        assert_eq!(
+            theme.selection,
+            Style::new().add_modifier(Modifier::REVERSED)
+        );
+        let colored = Theme::new(ThemeKind::OrbitDark, true, GlyphSet::Unicode);
+        assert_ne!(colored.selection, Style::new());
+        assert_eq!(colored.glyphs.toggle(true), "◉");
+        assert_eq!(theme.glyphs.toggle(false), "[ ]");
     }
 
     #[test]
