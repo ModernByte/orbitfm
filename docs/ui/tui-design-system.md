@@ -353,7 +353,7 @@ j/k move  enter play  p pause  v viz  l layout  ? help  q quit
 
 | id | Полотно | Композиция |
 |----|---------|------------|
-| `bars` (default) | half blocks, 8–64 столбца | вертикальные бары, peak-hold, зеркальный градиент зоны |
+| `bars` (default) | восьмые блоки `▁▂▃▄▅▆▇█`, один столбец на ячейку | cava-стиль: суб-ячеечная точность, вертикальный градиент, пики `▔`, гравитация |
 | `ring` | Braille | полярное кольцо: bass — радиус, mid — вращение, high — мерцание; в центре `▶` или код страны |
 | `scope` | Braille 2×4 | осциллограмма/Lissajous: level — амплитуда, centroid — частота, flux — дрожание |
 | `pulse` | block gauge, 1–3 строки | один орбитальный индикатор: точка на шкале level; fallback для узкого/`motion=off` |
@@ -429,22 +429,31 @@ AccessKit desktop не обещается. Что делаем: линейный
 
 ## 8. Композиции экранов (эталон для реализации)
 
-### 8.1. `desk` (default, ≥ 120 колонок)
+### 8.1. `desk` (default)
+
+Hero Now Playing сверху (две строки без рамки), визуализатор — на всю ширину,
+снизу список и карточка станции; отдельные строки клавиш и статуса.
 
 ```
-┌ ORBITFM ● live ─────────────────────────────────── v0.1 · core 0.23 ┐
-│ ▶ Radio Paradise · eclectic        ★  320k · AAC · US   ◷ 14:32    │
-├─────────────────────────────┬───────────────────────────────────────┤
-│ Orbital Bars                │ Search · Results                     │
-│   ▂▄▆█▇▅▃▂  ▁▃▅▇█▆▄▂        │ > Radio Paradise      US  320k      │
-│   ▁▂▄▆█▆▄▂  ▁▂▃▅█▇▅▃        │   KEXP 90.3 FM        US  192k      │
-│   peak ▔                    │   FIP                 FR  128k      │
-│                             │                             3/1245   │
-├─────────────────────────────┴───────────────────────────────────────┤
-│ ok · volume 70%                           viz reactive · 15 fps     │
-│ j/k move  enter play  p pause  v viz  l layout  m modules  q quit   │
-└─────────────────────────────────────────────────────────────────────┘
+ ORBITFM ● live                                            tui 0.1.0 · core 0.24
+▶ Radio Paradise ★                                    US · AAC · 320k · radio
+eclectic, chillout                                          vol ████████░░░░  70%
+
+        ▅▂  ▆██▅  ███         ▁▇▄  ▇██▄  ▇█▇         ▄█▅  ███▃  ▆▇▄
+ ▇▆▃   ▅██▄▄████▃▂███▂  ▄▃   ▁███▅▆████▂▂███   ▁▁▁  ▄███▅█████ ▂███
+ ███▅ ▆███████████████▂▆███▄▁████████████████▁▄███▁▄███████████████▅
+ ████████████████████████████████████████████████████████████████████
+
+ ▸ Favorites 1/2                       ▸ Station
+  KEXP 90.3 FM  US  192k ☆              Radio Paradise
+  FIP  FR  128k ☆                       country    United States
+                                        codec      AAC
+ j/k move · enter play · p pause · s stop · v viz · l layout · M motion · ? help · q quit
+▶ playing  ready                                    viz bars · full · orbit-dark
 ```
+
+На `< 84` колонках подвал сокращается до `j/k move · enter play · / search ·
+? help · q quit`; на узком экране список и карточка идут под визуализатором.
 
 ### 8.2. `focus` (созерцание)
 
